@@ -1,0 +1,23 @@
+# The module kit's view of sqlx_postgres: benched under neoc against a loopback server that speaks the PostgreSQL
+# protocol (bench/server.py). Paths are relative to this file.
+
+[module]
+name = "sqlx_postgres" # the require and grant name
+path = ".."            # its cargo project
+
+[bench]                 # bench.lua, 8 trials (the kit's defaults)
+max_ratio = 1.5         # fail: more than 50% slower than the reference
+warn_ratio = 1.1        # warn: more than 10% slower
+# The neoc side starts the loopback server from the script (bench/workloads.lua's `start`), so it is granted @lute/process.
+allow = ["@lute/process"]
+
+# The reference is a real PostgreSQL client, leafo/pgmoon at the commit of its tag v1.18.0, run as published on the kit's
+# LuaJIT against the same loopback server (bench.lua says how it gets its sockets and what work is the same). It has no
+# query_one (its query returns the rows), so that operation is reported not provided and gated against nothing: it
+# stays the module's own timing, kept for its history.
+[[reference]]
+name = "pgmoon"
+kind = "lua"
+git = "https://github.com/leafo/pgmoon"
+rev = "2c25f83e91ca6ecc4f4db7960f68a4a0047b7b78" # v1.18.0
+gate = ["execute_insert", "query_small", "query_large"]

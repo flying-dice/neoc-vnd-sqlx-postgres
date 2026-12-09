@@ -1,12 +1,14 @@
-//! PostgreSQL: `vnd:sqlx_postgres` (the `sqlx` crate's pure-Rust driver).
+//! PostgreSQL: `require("@sqlx_postgres")`, the `sqlx` crate's pure-Rust driver as a native neoc module. It is the
+//! `vnd:sqlx_postgres` module of NeoC's linked build (the `_legacy` crate in this repository's history), with the
+//! same four operations, parameters, rows and typed errors.
 //!
 //! A connection string is a standard Postgres URL: `postgres://user:pass@host:5432/dbname`. TLS is not in this
-//! build: connect to plaintext servers only (`vnd:hyper` is the only module with a TLS stack).
+//! build: connect to plaintext servers only.
 //!
 //! Postgres numbers its placeholders: `$1, $2, ...` (not `?`).
 //!
 //! ```lua
-//! local sqlx_postgres = require("vnd:sqlx_postgres")
+//! local sqlx_postgres = require("@sqlx_postgres")
 //! local db = assert(sqlx_postgres.open("postgres://postgres@127.0.0.1/test"))
 //! db:execute("CREATE TABLE users (id INT PRIMARY KEY, name TEXT)")
 //! db:execute("INSERT INTO users (id, name) VALUES ($1, $2)", 1, "alice")
@@ -14,9 +16,15 @@
 //! db:close()
 //! ```
 //!
-//! The methods are async: a call yields the calling coroutine until the query is done. Connections are pooled
-//! (sqlx's defaults: at most 10, a 30 second wait for a free one), so one `Database` is safe to share between
-//! coroutines that query at once.
+//! **What differs from the linked module.** A native module cannot yield, so a call **blocks the script until the
+//! server has answered** (or sqlx's own limit passes: connecting and waiting for a free connection of the pool give up
+//! after 30 seconds). Other coroutines of the same script do not run meanwhile. Connections are still pooled (sqlx's
+//! defaults: at most 10), the pool's work running on a runtime of the module's own, and calls from one script run one
+//! after another. The module is required through a `.luaurc` alias and granted by its library name
+//! (`--allow sqlx_postgres`), not by the old built-in name `vnd:sqlx_postgres`.
+//!
+//! A native module has the process's full power, so a script that holds the grant can reach any server the machine
+//! can: the module has no host allow-list of its own. Grant it to the apps that need it, and no others.
 //!
 //! Parameters: the arguments after the SQL are the values for the statement's placeholders, in order: the first
 //! binds `$1`. Fewer values than placeholders is the server's `database` error; a value past the last placeholder
@@ -39,28 +47,30 @@
 //!   the column and its type, `decode`).
 
 // What mlua-ir's macros imply, for the module below: a script's value is read before the call, so a function
-// takes it owned (`needless_pass_by_value`); a module is named after what it exposes (`module_inception`); and the
-// macro creates async functions itself, which the `host` runs as lifecycle leaves (`disallowed_methods`).
-#![allow(
-    clippy::needless_pass_by_value,
-    clippy::module_inception,
-    clippy::disallowed_methods,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use
-)]
+// takes it owned (`needless_pass_by_value`); a module is named after what it exposes (`module_inception`).
+#![allow(clippy::needless_pass_by_value, clippy::module_inception)]
+
+use neoc_module::mlua_ir;
+
+mod runtime;
 
 /// Column types that decode as a Lua string: the TEXT family (`CHAR(n)` reports as `CHAR`), `UNKNOWN` and
 /// `citext`. These are the types sqlx lets `String` decode. Every other type without a number, boolean or bytes
 /// form (NUMERIC, JSON, JSONB, UUID, dates and times, arrays) is `unsupported_column`; callers cast to text in SQL.
 fn is_text_type(type_name: &str) -> bool {
-    matches!(type_name, "TEXT" | "VARCHAR" | "CHAR" | "NAME" | "UNKNOWN" | "citext")
+    matches!(
+        type_name,
+        "TEXT" | "VARCHAR" | "CHAR" | "NAME" | "UNKNOWN" | "citext"
+    )
 }
 
-#[mlua_ir::module("vnd:sqlx_postgres")]
-pub mod sqlx_postgres {
+/// PostgreSQL for neoc, over the sqlx crate.
+#[mlua_ir::module("sqlx_postgres")]
+mod api {
     use std::collections::HashMap;
     use std::str::FromStr;
 
+    use super::mlua_ir;
     use mlua_ir::{Bytes, LuaError, Object, OneOf, Shape, Variadic};
     use serde::{Deserialize, Serialize};
     use sqlx::error::ErrorKind;
@@ -68,8 +78,10 @@ pub mod sqlx_postgres {
     use sqlx::postgres::{PgArguments, PgConnectOptions, PgPool, PgRow, Postgres};
     use sqlx::query::Query;
     use sqlx::{AssertSqlSafe, Column, Row as _, TypeInfo, ValueRef};
+    use tokio::runtime::Runtime;
 
     use super::is_text_type;
+    use crate::runtime::runtime;
 
     /// 2^63: the first whole number past what an INT8 holds.
     const INT8_END: f64 = 9_223_372_036_854_775_808.0;
@@ -207,14 +219,22 @@ pub mod sqlx_postgres {
                         ErrorKind::ExclusionViolation => Violation::Exclusion,
                         _ => return Error::Database { reason, code },
                     };
-                    Error::Constraint { violation, reason, code }
+                    Error::Constraint {
+                        violation,
+                        reason,
+                        code,
+                    }
                 }
                 sqlx::Error::PoolClosed => Error::Closed,
                 sqlx::Error::PoolTimedOut => Error::PoolTimedOut,
                 sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::Protocol(_) => {
-                    Error::Connection { reason: error.to_string() }
+                    Error::Connection {
+                        reason: error.to_string(),
+                    }
                 }
-                other => Error::Other { reason: other.to_string() },
+                other => Error::Other {
+                    reason: other.to_string(),
+                },
             }
         }
     }
@@ -268,9 +288,11 @@ pub mod sqlx_postgres {
                 "FLOAT4" => Cell::Number(f64::from(row.try_get::<f32, _>(index).map_err(decode)?)),
                 "FLOAT8" => Cell::Number(row.try_get(index).map_err(decode)?),
                 "BYTEA" => Cell::Text(Bytes(row.try_get(index).map_err(decode)?)),
-                text if is_text_type(text) => {
-                    Cell::Text(Bytes(row.try_get::<String, _>(index).map_err(decode)?.into_bytes()))
-                }
+                text if is_text_type(text) => Cell::Text(Bytes(
+                    row.try_get::<String, _>(index)
+                        .map_err(decode)?
+                        .into_bytes(),
+                )),
                 other => {
                     return Err(Error::UnsupportedColumn {
                         column: column.name().to_owned(),
@@ -286,236 +308,108 @@ pub mod sqlx_postgres {
     /// A pool of connections to one Postgres database.
     #[derive(Clone, Object)]
     pub struct Database {
-        pool: PgPool,
+        /// `None` only while the database is being dropped (see `Drop`).
+        pool: Option<PgPool>,
+        /// The runtime the pool's connections live on; the one the module started for `open`.
+        runtime: &'static Runtime,
+    }
+
+    impl Database {
+        /// The pool, unless it was closed.
+        fn pool(&self) -> Result<&PgPool, Error> {
+            match &self.pool {
+                Some(pool) if !pool.is_closed() => Ok(pool),
+                _ => Err(Error::Closed),
+            }
+        }
+    }
+
+    impl Drop for Database {
+        /// A pool lets go of its connections through its runtime, so the last owner drops it inside that runtime's
+        /// context: the script's thread, where the garbage collector runs, has none.
+        fn drop(&mut self) {
+            let _context = self.runtime.enter();
+            drop(self.pool.take());
+        }
     }
 
     /// Open a pool of connections to a Postgres database, and make the first. `url` is a standard Postgres URL:
-    /// `postgres://user:pass@host:5432/dbname`.
+    /// `postgres://user:pass@host:5432/dbname`. The call blocks until the first connection is made or fails.
     ///
     /// ```luau
     /// local db, err = sqlx_postgres.open("not-a-url")
     /// assert(db == nil and err ~= nil and err.kind == "invalid_url")
     /// ```
-    #[host("Wait")]
-    pub async fn open(url: String) -> Result<Database, OpenError> {
-        let options = PgConnectOptions::from_str(&url)
-            .map_err(|error| OpenError::InvalidUrl { reason: error.to_string() })?;
-        match PoolOptions::<Postgres>::new().connect_with(options).await {
-            Ok(pool) => Ok(Database { pool }),
-            Err(error) => Err(OpenError::Connect { reason: error.to_string() }),
+    pub fn open(url: String) -> Result<Database, OpenError> {
+        let options = PgConnectOptions::from_str(&url).map_err(|error| OpenError::InvalidUrl {
+            reason: error.to_string(),
+        })?;
+        let runtime = runtime().map_err(|reason| OpenError::Connect { reason })?;
+        match runtime.block_on(PoolOptions::<Postgres>::new().connect_with(options)) {
+            Ok(pool) => Ok(Database {
+                pool: Some(pool),
+                runtime,
+            }),
+            Err(error) => Err(OpenError::Connect {
+                reason: error.to_string(),
+            }),
         }
     }
 
     #[mlua_ir::object]
     impl Database {
-        /// Run one statement; how many rows it changed.
-        #[host("Wait")]
-        pub async fn execute(&self, sql: String, params: Variadic<Option<Param>>) -> Result<u64, Error> {
-            if self.pool.is_closed() {
-                return Err(Error::Closed);
-            }
-            Ok(bound(&sql, params.0).execute(&self.pool).await?.rows_affected())
+        /// Run one statement; how many rows it changed. The call blocks until the server answers.
+        pub fn execute(&self, sql: String, params: Variadic<Option<Param>>) -> Result<u64, Error> {
+            let pool = self.pool()?;
+            Ok(self
+                .runtime
+                .block_on(bound(&sql, params.0).execute(pool))?
+                .rows_affected())
         }
 
         /// Run one SELECT; every row, in order. A column of a type with no Lua form is `unsupported_column`: cast
-        /// it to text in the SQL.
-        #[host("Wait")]
-        pub async fn query(&self, sql: String, params: Variadic<Option<Param>>) -> Result<Vec<Row>, Error> {
-            if self.pool.is_closed() {
-                return Err(Error::Closed);
-            }
-            bound(&sql, params.0).fetch_all(&self.pool).await?.iter().map(read_row).collect()
+        /// it to text in the SQL. The call blocks until the server answers.
+        pub fn query(
+            &self,
+            sql: String,
+            params: Variadic<Option<Param>>,
+        ) -> Result<Vec<Row>, Error> {
+            let pool = self.pool()?;
+            self.runtime
+                .block_on(bound(&sql, params.0).fetch_all(pool))?
+                .iter()
+                .map(read_row)
+                .collect()
         }
 
         /// Run one SELECT; its first row, or `nil` when it has none. A column of a type with no Lua form is
-        /// `unsupported_column`: cast it to text in the SQL.
-        #[host("Wait")]
-        pub async fn query_one(
+        /// `unsupported_column`: cast it to text in the SQL. The call blocks until the server answers.
+        pub fn query_one(
             &self,
             sql: String,
             params: Variadic<Option<Param>>,
         ) -> Result<Option<Row>, Error> {
-            if self.pool.is_closed() {
-                return Err(Error::Closed);
-            }
-            bound(&sql, params.0).fetch_optional(&self.pool).await?.as_ref().map(read_row).transpose()
+            let pool = self.pool()?;
+            self.runtime
+                .block_on(bound(&sql, params.0).fetch_optional(pool))?
+                .as_ref()
+                .map(read_row)
+                .transpose()
         }
 
         /// Close every connection of the pool, waiting for the ones in use. Later calls on this database fail
         /// with `closed`; closing again does nothing.
-        #[host("Wait")]
-        pub async fn close(&self) {
-            self.pool.close().await;
+        pub fn close(&self) {
+            // closing a closed pool returns at once, so there is nothing to ask first
+            self.pool
+                .iter()
+                .for_each(|pool| self.runtime.block_on(pool.close()));
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::is_text_type;
-    use neoc_vm_core::make_engine;
+neoc_module::module!(sqlx_postgres, api);
 
-    #[test]
-    fn text_family_decodes_as_string() {
-        for t in ["TEXT", "VARCHAR", "CHAR", "NAME", "UNKNOWN", "citext"] {
-            assert!(is_text_type(t), "{t}");
-        }
-    }
-
-    #[test]
-    fn other_types_are_rejected() {
-        for t in ["NUMERIC", "TIMESTAMPTZ", "INTERVAL", "INT4[]", "MONEY", "JSON", "JSONB", "UUID"] {
-            assert!(!is_text_type(t), "{t}");
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_malformed_url_is_a_typed_error() {
-        let lua = make_engine().unwrap();
-        let (kind, op, text): (String, String, String) = lua
-            .load(
-                r#"
-                local db, err = require("vnd:sqlx_postgres").open("not-a-url")
-                assert(db == nil)
-                return err.kind, err.op, tostring(err)
-            "#,
-            )
-            .eval_async()
-            .await
-            .unwrap();
-        assert_eq!(kind, "invalid_url");
-        assert_eq!(op, "vnd:sqlx_postgres.open");
-        assert!(text.starts_with("vnd:sqlx_postgres.open: invalid_url: "), "{text}");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_url_that_is_not_a_string_is_refused_as_an_argument() {
-        let lua = make_engine().unwrap();
-        let text: String = lua
-            .load(
-                r#"
-                local ok, refused = pcall(require("vnd:sqlx_postgres").open, 5)
-                assert(not ok)
-                return tostring(refused)
-            "#,
-            )
-            .eval_async()
-            .await
-            .unwrap();
-        assert!(text.contains("vnd:sqlx_postgres.open: argument #1 'url'"), "{text}");
-    }
-
-    /// The module against a real server. `URL` is the server.
-    const SERVER_SCRIPT: &str = r#"
-        local sqlx_postgres = require("vnd:sqlx_postgres")
-
-        -- open
-        local db, open_err = sqlx_postgres.open(URL)
-        assert(open_err == nil and db ~= nil)
-
-        -- execute: rows affected
-        db:execute("DROP TABLE IF EXISTS exec_t")
-        local n, err = db:execute("CREATE TABLE exec_t (id INT PRIMARY KEY, v TEXT)")
-        assert(err == nil and n == 0)
-        n, err = db:execute("INSERT INTO exec_t (id, v) VALUES ($1, $2)", 1, "alice")
-        assert(err == nil and n == 1)
-        assert(db:execute("INSERT INTO exec_t VALUES (2, 'a'), (3, 'b'), (4, 'a')") == 3)
-        assert(db:execute("UPDATE exec_t SET v = $1 WHERE v = $2", "x", "a") == 2)
-
-        -- invalid SQL
-        local bad, bad_err = db:execute("NOT VALID SQL")
-        assert(bad == nil and bad_err.kind == "database" and bad_err.op == "vnd:sqlx_postgres.Database:execute")
-        assert(bad_err.code == "42601")
-
-        -- a constraint
-        local dup, dup_err = db:execute("INSERT INTO exec_t (id, v) VALUES ($1, $2)", 1, "again")
-        assert(dup == nil and dup_err.kind == "constraint" and dup_err.violation == "unique" and dup_err.code == "23505")
-
-        -- nil binds as NULL (an INT8 on Postgres: the column must be a number), the last value too
-        db:execute("DROP TABLE IF EXISTS exec_null")
-        db:execute("CREATE TABLE exec_null (id INT PRIMARY KEY, v BIGINT)")
-        assert(db:execute("INSERT INTO exec_null (id, v) VALUES ($1, $2)", 1, nil) == 1)
-        assert(db:execute("INSERT INTO exec_null (v, id) VALUES ($1, $2)", nil, 2) == 1)
-        local null_rows = assert(db:query("SELECT id, v FROM exec_null ORDER BY id"))
-        assert(#null_rows == 2 and null_rows[1].id == 1 and null_rows[1].v == nil)
-        assert(null_rows[2].id == 2 and null_rows[2].v == nil)
-        -- fewer values than placeholders: the server refuses the statement
-        local short, short_err = db:execute("INSERT INTO exec_null (id, v) VALUES ($1, $2)", 3)
-        assert(short == nil and short_err.kind == "database")
-        -- more values than placeholders: Postgres takes a parameter a statement does not use, so the statement runs
-        -- and the values past its last placeholder are not used
-        assert(db:execute("INSERT INTO exec_null (id) VALUES ($1)", 3, nil) == 1)
-        assert(db:execute("DELETE FROM exec_null WHERE id = $1", 3, "unused") == 1)
-
-        -- query
-        local rows, query_err = db:query("SELECT id, v FROM exec_t ORDER BY id")
-        assert(query_err == nil and #rows == 4)
-        assert(rows[1].id == 1 and rows[1].v == "alice")
-        assert(rows[2].id == 2 and rows[2].v == "x")
-        assert(#assert(db:query("SELECT * FROM exec_t WHERE id > 99")) == 0)
-        local where = assert(db:query("SELECT v FROM exec_t WHERE v = $1", "b"))
-        assert(#where == 1 and where[1].v == "b")
-
-        -- the types of values
-        db:execute("DROP TABLE IF EXISTS q_types")
-        db:execute("CREATE TABLE q_types (id INT PRIMARY KEY, x DOUBLE PRECISION, b BYTEA, f BOOL, c CHAR(3), big BIGINT, s SMALLINT, r REAL)")
-        assert(db:execute("INSERT INTO q_types VALUES (1, $1, $2, $3, 'abc', $4, 7, 0.5)", 3.14, "\0\1\2\254\255", true, 2 ^ 40) == 1)
-        local typed = assert(db:query_one("SELECT x, b, f, c, big, s, r FROM q_types WHERE id = 1"))
-        assert(typed.x == 3.14 and typed.b == "\0\1\2\254\255" and typed.f == true and typed.c == "abc")
-        assert(typed.big == 2 ^ 40 and typed.s == 7 and typed.r == 0.5)
-
-        -- a column type with no Lua form is an error with a cast hint; cast to text works
-        for _, q in ipairs({ "SELECT 1::numeric AS n", "SELECT '{}'::jsonb AS j" }) do
-            local row, unsupported = db:query_one(q)
-            assert(row == nil and unsupported.kind == "unsupported_column")
-            assert(unsupported.column == "n" or unsupported.column == "j")
-            assert(unsupported.type_name == "NUMERIC" or unsupported.type_name == "JSONB")
-            assert(string.find(unsupported.message, "cast to text in SQL", 1, true))
-            local all, all_unsupported = db:query(q)
-            assert(all == nil and all_unsupported.kind == "unsupported_column")
-        end
-        assert(assert(db:query_one("SELECT 1::numeric::text AS n")).n == "1")
-
-        -- query_one
-        local row, one_err = db:query_one("SELECT id, v FROM exec_t WHERE id = $1", 1)
-        assert(one_err == nil and row.id == 1 and row.v == "alice")
-        local none, none_err = db:query_one("SELECT * FROM exec_t WHERE id = $1", 999)
-        assert(none == nil and none_err == nil)
-
-        -- close: idempotent, and everything after it fails
-        db:close()
-        db:close()
-        local closed, closed_err = db:execute("SELECT 1")
-        assert(closed == nil and closed_err.kind == "closed")
-        assert(tostring(closed_err) == "vnd:sqlx_postgres.Database:execute: closed: database is closed")
-    "#;
-
-    /// Against a real server: `NEOC_TEST_POSTGRES_URL=postgres://postgres:pw@127.0.0.1:5432/postgres cargo test -p
-    /// neoc-vm sqlx_postgres -- --ignored`. The script creates and drops its own tables (`exec_t`, `exec_null`,
-    /// `q_types`).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "needs a Postgres server: set NEOC_TEST_POSTGRES_URL"]
-    async fn against_a_server() {
-        let url = std::env::var("NEOC_TEST_POSTGRES_URL")
-            .expect("NEOC_TEST_POSTGRES_URL is the server to test against");
-        let lua = make_engine().unwrap();
-        lua.globals().set("URL", url).unwrap();
-        lua.load(SERVER_SCRIPT).exec_async().await.unwrap();
-    }
-
-    /// The same script against a Postgres that `vnd:testcontainers_modules` starts for the test and stops after it,
-    /// as neoc's Luau suite ran it: `cargo test -p neoc-vm sqlx_postgres -- --ignored`.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "needs a running Docker daemon"]
-    async fn against_a_container() {
-        let lua = make_engine().unwrap();
-        let start = r#"
-            container = assert(require("vnd:testcontainers_modules").postgres())
-            URL = container:url()
-        "#;
-        lua.load(start).exec_async().await.unwrap();
-        let ran = lua.load(SERVER_SCRIPT).exec_async().await;
-        lua.load("assert(container:stop())").exec_async().await.unwrap();
-        ran.unwrap();
-    }
-}
+#[cfg(all(test, not(feature = "module")))]
+#[path = "lib_tests.rs"]
+mod tests;
