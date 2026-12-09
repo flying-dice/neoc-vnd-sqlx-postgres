@@ -2,13 +2,13 @@
     "attempt": 1, 
     "jobs": {
         "one NeoC version": "success", 
-        "kit (linux/arm64)": "failure", 
         "kit (linux/amd64)": "failure", 
-        "spec (aarch64-apple-darwin)": "success", 
+        "kit (linux/arm64)": "failure", 
+        "spec (aarch64-apple-darwin)": "cancelled", 
         "spec (x86_64-apple-darwin)": "success"
     }, 
-    "commit": "6a123699c9145d58eb2e845180c0476a2092b94f", 
-    "run_number": 4, 
+    "commit": "f1e5fa6e4e8759dea5cab2665e1459f61afb3d81", 
+    "run_number": 5, 
     "platforms": {
         "arm64": {
             "coverage": {
@@ -22,12 +22,12 @@
                 }
             }, 
             "timings": {
-                "query_small": 729.222, 
-                "execute_insert": 667.2875, 
-                "query_one": 680.4575, 
-                "query_large": 4483.6145
+                "query_large": 4280.696000000001, 
+                "execute_insert": 649.599, 
+                "query_one": 667.845, 
+                "query_small": 715.024
             }, 
-            "fingerprint": "7d0fe8b4842baa500d0c9ed5a1d59bad46dd8d44e4e7e0aa975038c8efe48e50"
+            "fingerprint": "1d2931d986eda560be3da8bbed4c3bc24e6a2ed364a422590f0653bf1fea333e"
         }, 
         "amd64": {
             "coverage": {
@@ -41,16 +41,16 @@
                 }
             }, 
             "timings": {
-                "query_small": 408.179, 
-                "execute_insert": 363.354, 
-                "query_one": 353.8125, 
-                "query_large": 3292.4775
+                "query_large": 2751.5170000000003, 
+                "execute_insert": 200.2525, 
+                "query_one": 206.26149999999998, 
+                "query_small": 232.20000000000002
             }, 
-            "fingerprint": "11061cc8ba7b8b492e0518e6ab8d8e374838ad7d4c8dd9c5c91381ac6fd35ede"
+            "fingerprint": "a9f7ed361a89b2fcb077fa9dc7895964213ad858d49d4ec6d135be5046625807"
         }
     }, 
-    "run_id": 48291642092, 
+    "run_id": 48409505550, 
     "status": "failure", 
-    "runtime": "0.3.2", 
-    "date": "2026-12-09T11:27:59Z"
+    "runtime": "0.3.3", 
+    "date": "2026-12-09T21:28:23Z"
 }
