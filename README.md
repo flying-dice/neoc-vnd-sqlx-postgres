@@ -9,11 +9,9 @@
   </picture>
 </a>
 
-The dashboard is read from this repository's dedicated `metrics` branch. For now its snapshot is made by hand: NeoC's
-pinned metrics reporter is run manually over real CI results and the output pushed to that branch. Automatic publishing
-from each CI run is NeoC's shared metrics publisher ([NeoC PR #127](https://github.com/flying-dice/neoc/pull/127)), which
-is pending upstream, so the snapshot can lag the latest run; this README carries no figures of its own. The CI badge above
-is live.
+The dashboard is read from this repository's dedicated `metrics` branch. The shared native-module CI workflow updates it
+after each push or manual run on `main`; a measurement that CI could not collect is shown as unavailable. The CI badge
+above is live.
 
 `sqlx_postgres` is PostgreSQL for [NeoC](https://github.com/flying-dice/neoc): a native module, over the
 [sqlx](https://github.com/launchbadge/sqlx) crate's pure-Rust driver, built as a shared library
@@ -60,7 +58,7 @@ The declarations are [`types/sqlx_postgres.d.luau`](types/sqlx_postgres.d.luau),
 
 ### What differs from the linked `vnd:sqlx_postgres`
 
-- **A call blocks.** A native module cannot yield (v0.3.0 modules have no mlua `async`), so every call, `open` included,
+- **A call blocks.** A native module cannot yield (v0.3.1 modules have no mlua `async`), so every call, `open` included,
   **blocks the script until the server has answered**. sqlx's own limits still apply: connecting and waiting for a free
   connection give up after 30 seconds, and sqlx retries a refused connection until then, so `open` on a port nothing
   listens on returns its `connect` error after 30 seconds. Other coroutines of the script do not run meanwhile. The
@@ -101,8 +99,8 @@ Nothing is unpacked unless both downloads succeed and `shasum` prints `OK`. Alia
 `.luaurc` (`{ "aliases": { "sqlx_postgres": "./native/sqlx_postgres" } }`), require it as `require("@sqlx_postgres")`,
 and grant it by its library name, in the project's `neoc.json` (`{ "allow": ["sqlx_postgres"] }`) or on the command line:
 `neoc run --allow sqlx_postgres main.luau`. The older bare-name lookup (`require("sqlx_postgres")` with `LUA_CPATH`)
-still works in v0.3.0 but is deprecated and retired after it. Don't commit `native/`. Native modules aren't supported on
-Windows. [NeoC's native-modules guide for v0.3.0](https://github.com/flying-dice/neoc/blob/v0.3.0/_docs/native-modules/neoc.md)
+still works in v0.3.1 but is deprecated and retired after it. Don't commit `native/`. Native modules aren't supported on
+Windows. [NeoC's native-modules guide for v0.3.1](https://github.com/flying-dice/neoc/blob/v0.3.1/_docs/native-modules/neoc.md)
 has the rest.
 
 The archive's declarations, now at `native/types/sqlx_postgres.d.luau`, declare `require("sqlx_postgres")` only, so
@@ -128,7 +126,7 @@ whole crate, and `git show f7c545e^:src/lib.rs` is its source before it moved th
 
 ## Releasing
 
-`release.yml` (NeoC's reusable `native-module-release.yml` at v0.3.0) builds the library for Linux x86-64 and arm64 and
+`release.yml` (NeoC's reusable `native-module-release.yml` at v0.3.1) builds the library for Linux x86-64 and arm64 and
 macOS arm64 and x86-64, checks each with that NeoC release's `neoc`, packages `neoc-sqlx_postgres-<version>-<target>.tar.gz`
 (the library, `types/sqlx_postgres.d.luau`, `manifest.json`) with its `.sha256`, specs each unpacked archive, and on a tag
 `v<version>` (this crate's `Cargo.toml` version, now `0.1.0`) attaches them to the GitHub release.
@@ -141,11 +139,11 @@ macOS arm64 and x86-64, checks each with that NeoC release's `neoc`, packages `n
 
 ## Develop
 
-Every check runs in the neoc module kit, the image of the NeoC version this module builds against (`:0.3.0`), from the
+Every check runs in the neoc module kit, the image of the NeoC version this module builds against (`:0.3.1`), from the
 repository root. It builds what it tests and writes reports to `bench/out/`:
 
 ```sh
-kit() { docker run --rm -v "$PWD:/work" -v neoc-kit-cache-sqlx-postgres:/cache ghcr.io/flying-dice/neoc-module-kit:0.3.0 "$@"; }
+kit() { docker run --rm -v "$PWD:/work" -v neoc-kit-cache-sqlx-postgres:/cache ghcr.io/flying-dice/neoc-module-kit:0.3.1 "$@"; }
 kit doctor --strict             # the pins and the DRY rules, as CI checks them; builds nothing
 kit spec                        # bench, then every feature against the built library
 kit spec --coverage --no-bench  # feature coverage of src/
@@ -207,9 +205,9 @@ clone), linked for Claude Code from `.claude/skills/`: [neoc-module-dev](.agents
 
 ## NeoC version
 
-This module builds against NeoC v0.3.0, pinned in the places the kit refuses to see differ: `neoc-module` and
-`neoc-module-spec` in `Cargo.toml` (`tag = "v0.3.0"`, locked in `Cargo.lock`), `ci.yml` (`native-module-ci.yml@v0.3.0` with
-`neoc: 0.3.0`), `release.yml` (`native-module-release.yml@v0.3.0` with `neoc: 0.3.0`) and the kit image (`:0.3.0`). To move to a
+This module builds against NeoC v0.3.1, pinned in the places the kit refuses to see differ: `neoc-module` and
+`neoc-module-spec` in `Cargo.toml` (`tag = "v0.3.1"`, locked in `Cargo.lock`), `ci.yml` (`native-module-ci.yml@v0.3.1` with
+`neoc: 0.3.1`), `release.yml` (`native-module-release.yml@v0.3.1` with `neoc: 0.3.1`) and the kit image (`:0.3.1`). To move to a
 newer NeoC, change all of them together and run `cargo update -p neoc-module -p neoc-module-spec`.
 
 ## Licence
